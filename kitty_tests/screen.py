@@ -1379,6 +1379,61 @@ class TestScreen(BaseTest):
         ac(15)
         w('<'), ac(14), w('<'), ac(13)
 
+    def test_modify_other_keys_stays_off_the_protocol_stack(self):
+        s = self.create_screen()
+        c = s.callbacks
+
+        def reported(flags):
+            parse_bytes(s, b'\033[?u')
+            self.ae(c.wtcbuf, f'\033[?{flags}u'.encode('ascii'))
+            c.clear()
+
+        def effective(value):
+            self.ae(s.effective_key_encoding_flags(), value)
+
+        reported(0)
+        effective(0)
+        parse_bytes(s, b'\033[>4;2m')
+        reported(0)
+        effective(1)
+        parse_bytes(s, b'\033[>4;0m')
+        effective(0)
+        parse_bytes(s, b'\033[>4;1m')
+        effective(1)
+        parse_bytes(s, b'\033[>4m')
+        effective(0)
+
+        parse_bytes(s, b'\033[>4;2m')
+        parse_bytes(s, b'\033[?1049h')
+        effective(0)
+        reported(0)
+        parse_bytes(s, b'\033[>4;2m')
+        effective(1)
+        parse_bytes(s, b'\033[?1049l')
+        effective(1)
+        parse_bytes(s, b'\033[?1049h')
+        effective(1)
+        parse_bytes(s, b'\033c')
+        effective(0)
+        parse_bytes(s, b'\033[?1049l')
+        effective(0)
+
+        parse_bytes(s, b'\033[>4;2m')
+        parse_bytes(s, b'\033[>0u')
+        effective(0)
+        reported(0)
+        parse_bytes(s, b'\033[<u')
+        effective(1)
+        parse_bytes(s, b'\033[>2u')
+        effective(2)
+        reported(2)
+        parse_bytes(s, b'\033[<u')
+        effective(1)
+        s.reset()
+        effective(0)
+        parse_bytes(s, b'\033[?1049h')
+        effective(0)
+
     def test_color_stack(self):
         s = self.create_screen()
         c = s.callbacks

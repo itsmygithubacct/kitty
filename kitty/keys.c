@@ -181,7 +181,7 @@ send_key_to_child(id_type window_id, Screen *screen, const GLFWkeyevent *ev) {
         screen_history_scroll(screen, SCROLL_FULL, false);  // scroll back to bottom
     }
     char encoded_key[KEY_BUFFER_SIZE] = {0};
-    int size = encode_glfw_key_event(ev, screen->modes.mDECCKM, screen_current_key_encoding_flags(screen), encoded_key);
+    int size = encode_glfw_key_event(ev, screen->modes.mDECCKM, screen_effective_key_encoding_flags(screen), encoded_key);
     if (size == SEND_TEXT_TO_CHILD) {
         schedule_write_to_child(window_id, 1, text, strlen(text));
         debug("sent key as text to child (window_id: %llu): %s\n", window_id, text);
@@ -463,7 +463,7 @@ fake_scroll(Window *w, int amount, bool upwards) {
     GLFWkeyevent ev = {.key = key };
     char encoded_key[KEY_BUFFER_SIZE] = {0};
     Screen *screen = w->render_data.screen;
-    uint8_t flags = screen_current_key_encoding_flags(screen);
+    uint8_t flags = screen_effective_key_encoding_flags(screen);
     while (amount-- > 0) {
         ev.action = GLFW_PRESS;
         int size = encode_glfw_key_event(&ev, screen->modes.mDECCKM, flags, encoded_key);

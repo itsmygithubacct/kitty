@@ -163,6 +163,8 @@ new_screen_object(PyTypeObject *type, PyObject *args, PyObject UNUSED *kwds) {
         init_tabstops(self->main_tabstops, self->columns);
         init_tabstops(self->alt_tabstops, self->columns);
         self->key_encoding_flags = self->main_key_encoding_flags;
+        self->main_disambiguate_keys = false;
+        self->alt_disambiguate_keys = false;
         if (!init_overlay_line(self, self->columns, false)) { Py_CLEAR(self); return NULL; }
         self->hyperlink_pool = alloc_hyperlink_pool();
         if (!self->hyperlink_pool) { Py_CLEAR(self); return PyErr_NoMemory(); }
@@ -189,6 +191,8 @@ do_screen_reset(Screen *self, bool is_hard_reset) {
     self->cursor_render_info.render_even_when_unfocused = false;
     memset(self->main_key_encoding_flags, 0, sizeof(self->main_key_encoding_flags));
     memset(self->alt_key_encoding_flags, 0, sizeof(self->alt_key_encoding_flags));
+    self->main_disambiguate_keys = false;
+    self->alt_disambiguate_keys = false;
     self->display_window_char = 0;
     self->progress_state = PROGRESS_STATE_UNSET;
     self->progress_percent = 0;
@@ -1882,17 +1886,34 @@ screen_reset_mode(Screen *self, unsigned int mode) {
     set_mode_from_const(self, mode, false);
 }
 
+static bool*
+screen_disambiguate_keys(Screen *self) {
+    return self->linebuf == self->alt_linebuf ? &self->alt_disambiguate_keys : &self->main_disambiguate_keys;
+}
+
+static bool
+screen_key_encoding_protocol_active(Screen *self) {
+    for (unsigned i = arraysz(self->main_key_encoding_flags); i-- > 0; ) {
+        if (self->key_encoding_flags[i] & 0x80) return true;
+    }
+    return false;
+}
+
+uint8_t
+screen_effective_key_encoding_flags(Screen *self) {
+    // An occupied protocol slot wins even when its flags are 0, so an explicit
+    // push or set of 0 is not upgraded to disambiguate.
+    if (screen_key_encoding_protocol_active(self)) return screen_current_key_encoding_flags(self);
+    return *screen_disambiguate_keys(self) ? 1 : 0;
+}
+
 void
 screen_modify_other_keys(Screen *self, unsigned val, unsigned val2) {
-    // Only report an error about modifyOtherKeys if the kitty keyboard
-    // protocol is not in effect and the application is trying to turn it on.
-    // There are some applications that try to enable both.
-    if (
-        self->test_child == Py_None && !screen_current_key_encoding_flags(self) &&
-        val == 4 && val2 != INT_MAX && val2 != 0
-    ) {
-        log_error("The application is trying to use xterm's modifyOtherKeys. This is superseded by the kitty keyboard protocol https://sw.kovidgoyal.net/kitty/keyboard-protocol. The application should be updated to use that.");
-    }
+    // CSI > 4 ; 1 m and CSI > 4 ; 2 m. CSI > 4 m arrives with val2 == INT_MAX.
+    if (val != 4) return;
+    bool *bit = screen_disambiguate_keys(self);
+    if (val2 == 1 || val2 == 2) *bit = true;
+    else if (val2 == 0 || val2 == (unsigned)INT_MAX) *bit = false;
 }
 
 uint8_t
@@ -1930,12 +1951,21 @@ screen_push_key_encoding_flags(Screen *self, uint32_t val) {
     uint8_t q = val & 0x7f;
     const unsigned sz = arraysz(self->main_key_encoding_flags);
     unsigned current_idx = 0;
-    for (unsigned i = arraysz(self->main_key_encoding_flags); i-- > 0; ) {
-        if (self->key_encoding_flags[i] & 0x80) { current_idx = i; break; }
+    bool found = false;
+    for (unsigned i = sz; i-- > 0; ) {
+        if (self->key_encoding_flags[i] & 0x80) { current_idx = i; found = true; break; }
     }
-    if (current_idx == sz - 1) memmove(self->key_encoding_flags, self->key_encoding_flags + 1, (sz - 1) * sizeof(self->main_key_encoding_flags[0]));
-    else self->key_encoding_flags[current_idx++] |= 0x80;
-    self->key_encoding_flags[current_idx] = 0x80 | q;
+    // An empty stack has no occupied slot. Marking slot 0 and then writing
+    // the value into slot 1 would leave a flags value of 0 behind, so one pop
+    // would not return to the empty stack and would hide modifyOtherKeys.
+    if (!found) {
+        self->key_encoding_flags[0] = 0x80 | q;
+    } else if (current_idx == sz - 1) {
+        memmove(self->key_encoding_flags, self->key_encoding_flags + 1, (sz - 1) * sizeof(self->main_key_encoding_flags[0]));
+        self->key_encoding_flags[current_idx] = 0x80 | q;
+    } else {
+        self->key_encoding_flags[current_idx + 1] = 0x80 | q;
+    }
     debug_input("\x1b[35mPushed key encoding flags to: %u\x1b[39m\n", screen_current_key_encoding_flags(self));
 }
 
@@ -5153,6 +5183,11 @@ current_key_encoding_flags(Screen *self, PyObject *args UNUSED) {
 }
 
 static PyObject*
+effective_key_encoding_flags(Screen *self, PyObject *args UNUSED) {
+    return PyLong_FromUnsignedLong(screen_effective_key_encoding_flags(self));
+}
+
+static PyObject*
 ignore_bells_for(Screen *self, PyObject *args) {
     double duration = 1;
     if (!PyArg_ParseTuple(args, "|d", &duration)) return NULL;
@@ -6480,6 +6515,7 @@ static PyMethodDef methods[] = {
     MND(detect_url, METH_VARARGS)
     MND(rescale_images, METH_NOARGS)
     MND(current_key_encoding_flags, METH_NOARGS)
+    MND(effective_key_encoding_flags, METH_NOARGS)
     MND(text_for_selection, METH_VARARGS)
     MND(text_for_marked_url, METH_VARARGS)
     MND(is_rectangle_select, METH_NOARGS)

@@ -2753,7 +2753,7 @@ class Window:
             mods=key_event.mods,
             action=key_event.action,
             text=key_event.text,
-            key_encoding_flags=self.screen.current_key_encoding_flags(),
+            key_encoding_flags=self.screen.effective_key_encoding_flags(),
             cursor_key_mode=self.screen.cursor_key_mode,
         ).encode('ascii')
 

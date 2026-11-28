@@ -1,3 +1,10 @@
+kilix-engine (0.48.2+git20261127.58276dee-1+neuronte1) UNRELEASED; urgency=medium
+
+  * Draw the pane capture status buttons with the Neuronte renderer.
+  * Respect tmux modifyOtherKeys without changing the keyboard protocol stack.
+
+ -- itsmygithubacct <itsmygithubacct@users.noreply.github.com>  Sat, 28 Nov 2026 12:15:41 -0000
+
 kilix-engine (0.48.2+git20261123.c76d1297-1) UNRELEASED; urgency=medium
 
   * Add kitten @ shell-submit, which runs one command line in an existing

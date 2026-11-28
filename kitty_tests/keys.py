@@ -9,7 +9,7 @@ from kitty.key_encoding import EventType, KeyEvent, decode_key_event, encode_key
 from kitty.keys import Mappings
 from kitty.options.utils import KeyFallbackType
 
-from . import BaseTest
+from . import BaseTest, parse_bytes
 
 
 class TestKeys(BaseTest):
@@ -491,6 +491,37 @@ class TestKeys(BaseTest):
                                 ec = encode_key_event(ev)
                                 q = decode_key_event(ec[2:-1], ec[-1])
                                 self.ae(ev, q)
+
+    def test_modify_other_keys_uses_disambiguate_without_touching_legacy(self):
+        s = self.create_screen()
+        shift, ctrl = defines.GLFW_MOD_SHIFT, defines.GLFW_MOD_CONTROL
+        enter, escape, tab = defines.GLFW_FKEY_ENTER, defines.GLFW_FKEY_ESCAPE, defines.GLFW_FKEY_TAB
+        enc = defines.encode_key_for_tty
+
+        def encoded(**kw):
+            return enc(key_encoding_flags=s.effective_key_encoding_flags(), **kw)
+
+        self.ae(s.effective_key_encoding_flags(), 0)
+        self.ae(encoded(key=enter, mods=shift), '\r')
+        self.ae(encoded(key=escape), '\x1b')
+        self.ae(encoded(key=ord('i'), mods=ctrl), '\t')
+        self.ae(encoded(key=ord('a'), mods=ctrl | shift), '\x1b[97;6u')
+
+        parse_bytes(s, b'\033[>4;2m')
+        self.ae(s.effective_key_encoding_flags(), 1)
+        self.ae(s.current_key_encoding_flags(), 0)
+        self.ae(encoded(key=enter, mods=shift), '\x1b[13;2u')
+        self.ae(encoded(key=escape), '\x1b[27u')
+        self.ae(encoded(key=ord('i'), mods=ctrl), '\x1b[105;5u')
+        self.ae(encoded(key=tab, mods=ctrl), '\x1b[9;5u')
+        self.ae(encoded(key=ord('a'), mods=ctrl | shift), '\x1b[97;6u')
+
+        parse_bytes(s, b'\033[>0u')
+        self.ae(s.effective_key_encoding_flags(), 0)
+        self.ae(encoded(key=enter, mods=shift), '\r')
+        parse_bytes(s, b'\033[<u')
+        self.ae(s.effective_key_encoding_flags(), 1)
+        self.ae(encoded(key=enter, mods=shift), '\x1b[13;2u')
 
     def test_encode_mouse_event(self):
         NORMAL_PROTOCOL, UTF8_PROTOCOL, SGR_PROTOCOL, URXVT_PROTOCOL = range(4)

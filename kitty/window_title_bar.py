@@ -251,6 +251,9 @@ class WindowTitleBarScreen:
             # kilix fork: the camera screenshots the pane (right click: record,
             # formats). While recording it is a red timer that stops and saves,
             # shown even when the button is turned off so it can be stopped.
+            # The camera, record, hourglass and check marks are drawn by
+            # kilix_neuronte. A weight file trained on one wins; otherwise the
+            # stand-in does. The symbol_map line is the fallback when that is off.
             capture_text, capture_action, capture_rgb, capture_always = capture_button(data.capture_state)
             candidates = (
                 (None, resource_text, MEMORY_WIDGET_ACTION, _MEMORY_CHIP_COLOR),  # CPU load · shared chip · pane RAM

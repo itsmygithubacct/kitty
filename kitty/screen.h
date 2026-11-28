@@ -165,6 +165,9 @@ typedef struct {
     ANSIBuf as_ansi_buf;
     char_type last_graphic_char;
     uint8_t main_key_encoding_flags[8], alt_key_encoding_flags[8], *key_encoding_flags;
+    // xterm modifyOtherKeys, kept off the kitty keyboard-protocol stack.
+    // Each screen has its own bit. A protocol entry, including an explicit 0, wins.
+    bool main_disambiguate_keys, alt_disambiguate_keys;
     struct {
         monotonic_t start, duration;
     } ignore_bells;
@@ -340,6 +343,7 @@ void screen_set_key_encoding_flags(Screen *self, uint32_t val, uint32_t how);
 void screen_push_key_encoding_flags(Screen *self, uint32_t val);
 void screen_pop_key_encoding_flags(Screen *self, uint32_t num);
 uint8_t screen_current_key_encoding_flags(Screen *self);
+uint8_t screen_effective_key_encoding_flags(Screen *self);
 void screen_modify_other_keys(Screen *self, unsigned, unsigned);
 void screen_report_key_encoding_flags(Screen *self);
 int screen_detect_url(Screen *screen, unsigned int x, unsigned int y);

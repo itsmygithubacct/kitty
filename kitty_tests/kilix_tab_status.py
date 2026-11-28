@@ -441,7 +441,7 @@ class TestStandIns(BaseTest):
 
     def test_what_draws_what_without_nets(self) -> None:
         source = neuronte.GlyphSource(None)
-        for cp in neuronte.MOONS + (neuronte.BELL,):
+        for cp in neuronte.MOONS + (neuronte.BELL,) + neuronte.CAPTURE_SYMBOLS:
             self.ae(source.source_of(cp), 'stand-in')
             self.assertTrue(source.can_draw(cp))
             self.ae(len(source.draw(cp, 9, 18)), 9 * 18)
@@ -452,10 +452,91 @@ class TestStandIns(BaseTest):
         self.assertIsNone(source.draw(neuronte.BELL, 2, 2))        # too small a cell
         self.assertFalse(neuronte.GlyphSource(None, use_stand_ins=False).can_draw(neuronte.BELL))
 
+    def test_capture_buttons_are_drawn_until_a_net_has_them(self) -> None:
+        from kitty.kilix_capture import BUSY_GLYPH, CAMERA_GLYPH, RECORD_GLYPH, SAVED_GLYPH
+        w = h = 18
+        camera = neuronte.draw_camera(w, h)
+        record = neuronte.draw_record(w, h)
+        glass = neuronte.draw_hourglass(w, h)
+        check = neuronte.draw_check(w, h)
+        drawings = (camera, record, glass, check)
+        # The button text and the ask list name the same four characters.
+        self.ae(
+            (ord(CAMERA_GLYPH), ord(RECORD_GLYPH), ord(BUSY_GLYPH), ord(SAVED_GLYPH)),
+            neuronte.CAPTURE_SYMBOLS,
+        )
+        self.ae(len(set(drawings)), 4)
+        others = [neuronte.draw_bell(w, h), *(neuronte.draw_moon(phase, w, h) for phase in range(8))]
+        for drawing in drawings:
+            self.ae(len(drawing), w * h)
+            self.assertGreater(sum(drawing), 0)
+            self.ae((drawing[0], drawing[w - 1], drawing[-w], drawing[-1]), (0, 0, 0, 0))
+            self.assertNotIn(drawing, others)
+
+        def mirrored(mask: bytes) -> bytes:
+            return b''.join(mask[y * w:(y + 1) * w][::-1] for y in range(h))
+
+        def flipped(mask: bytes) -> bytes:
+            return b''.join(mask[y * w:(y + 1) * w] for y in range(h - 1, -1, -1))
+
+        def box(mask: bytes, x0: int, x1: int, y0: int, y1: int) -> int:
+            return sum(mask[y * w + x] for y in range(y0, y1) for x in range(x0, x1))
+
+        for mask in (camera, record, glass):
+            self.ae(mask, mirrored(mask))
+        self.assertNotEqual(check, mirrored(check))
+        for mask in (camera, glass, check):
+            self.assertNotEqual(mask, flipped(mask))
+        self.ae(record, flipped(record))
+        # The lens is a hole. The record mark is a filled disc in a frame.
+        self.assertLess(box(camera, 7, 11, 9, 13), box(record, 7, 11, 7, 11) // 2)
+        self.assertGreater(box(record, 7, 11, 7, 11), 2000)
+        self.assertGreater(box(camera, 7, 11, 3, 6), 1000)
+        self.ae(box(camera, 0, w, 0, 3), 0)
+        # Sand is still in the top bowl: the lower bowl's interior is empty.
+        self.ae(box(glass, 8, 10, 12, 14), 0)
+        self.assertGreater(box(glass, 4, 14, 2, 4), 3000)
+        self.assertGreater(box(glass, 4, 14, 14, 16), 2000)
+        # The long arm of the check climbs to the right.
+        self.assertGreater(box(check, 9, 18, 0, 18), box(check, 0, 9, 0, 18))
+        self.assertGreater(box(check, 11, 17, 3, 8), box(check, 1, 7, 3, 8) * 3)
+        for draw in (neuronte.draw_camera, neuronte.draw_record, neuronte.draw_hourglass, neuronte.draw_check):
+            small = draw(9, 18)
+            self.ae(len(small), 9 * 18)
+            self.assertGreater(sum(value >= neuronte._INK for value in small), 12)
+
+        # No net: one cell, even though a later weight may draw the button across two.
+        bare = neuronte.GlyphSource(None, two_cell=neuronte.TWO_CELL_SYMBOLS)
+        for codepoint, draw in zip(neuronte.CAPTURE_SYMBOLS, (
+            neuronte.draw_camera, neuronte.draw_record, neuronte.draw_hourglass, neuronte.draw_check,
+        )):
+            self.assertIn(codepoint, neuronte.TWO_CELL_SYMBOLS)
+            self.ae(bare.source_of(codepoint), 'stand-in')
+            self.ae(bare.can_draw(codepoint), 1)
+            self.ae(bare.two_cell_source_of(codepoint), '')
+            self.ae(bare.draw(codepoint, 9, 18), draw(9, 18))
+        self.ae(neuronte.GlyphSource(None, use_stand_ins=False).source_of(neuronte.CAMERA), 'font')
+
+        class CaptureNet:
+            def trained(self, codepoint: int) -> list[tuple[str, str]]:
+                return [('capture.nrt', 'handle')] if codepoint == neuronte.CAMERA else []
+
+            def coverage_from(self, handle: str, codepoint: int, width: int, height: int) -> bytes:
+                return bytes([7]) * (width * height)
+
+        trained = neuronte.GlyphSource(CaptureNet(), two_cell=neuronte.TWO_CELL_SYMBOLS)
+        self.ae(trained.source_of(neuronte.CAMERA), 'capture.nrt')
+        self.ae(trained.two_cell_source_of(neuronte.CAMERA), 'capture.nrt, enlarged')
+        self.ae(trained.can_draw(neuronte.CAMERA), 3)
+        self.ae(trained.draw(neuronte.CAMERA, 9, 18, 1), bytes([7]) * (9 * 18))
+        # The other three stay stand-ins when the net was not trained on them.
+        self.ae(trained.source_of(neuronte.CHECK), 'stand-in')
+
     def test_the_list_is_sorted_and_holds_the_measured_symbols(self) -> None:
         cps = neuronte.CHROME_CODEPOINTS
         self.ae(list(cps), sorted(set(cps)))
-        for cp in (0x1f311, 0x1f318, 0x25cf, 0x1f56d, 0xeab9, 0xf0079, 0xf0083, 0xf0156, 0xf08ae, 0x26c8):
+        for cp in (0x1f311, 0x1f318, 0x25cf, 0x1f56d, 0xeab9, 0xf0079, 0xf0083, 0xf0156, 0xf08ae, 0x26c8,
+                   *neuronte.CAPTURE_SYMBOLS):
             self.assertIn(cp, cps)
         # Text, box drawing and the tab separators stay with the engine.
         for cp in (ord('a'), 0x2500, 0xe0b0, 0xe0bc):

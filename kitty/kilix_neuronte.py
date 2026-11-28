@@ -16,11 +16,12 @@ Where Neuronte is found follows the convention Kilix 95 already uses:
 ``build/libneuronte.so`` (``NEURONTE_LIB`` overrides it) and weights in
 ``weights/``.
 
-Two characters have a drawing of their own here, used only while no net has
-been trained on them: the eight moon phases and the bell. They are plain
-geometry written for Kilix (a ring with the dark part filled; a dome, a rim
-and a clapper), not copies of any font's glyphs. ``source_of()`` says which
-of the three (a net, the stand-in, the fonts) draws a character.
+Some characters have a drawing of their own here, used only while no net has
+been trained on them: the eight moon phases, the bell, and the four capture
+buttons (a camera, a record button, an hourglass and a check mark). They are
+plain geometry written for Kilix, not copies of any font's glyphs.
+``source_of()`` says which of the three (a net, the stand-in, the fonts)
+draws a character.
 
 Most of the bar symbols are drawn two cells wide, as the symbol font draws
 them: across the symbol's cell and the blank cell Kilix prints after it. Which
@@ -93,25 +94,37 @@ WEATHER_COLOUR, WEATHER_ONE_COLOUR, WEATHER_FONT = 'colour', 'one-colour', 'font
 MOONS = tuple(range(0x1f311, 0x1f319))
 BELL = 0x1f56d
 STATUS_MARKS = MOONS + (0x2022, 0x25cf, BELL)
+# The pane capture button. A weight file trained on one of these draws it;
+# until then the stand-in below does. The symbol font remains the fallback
+# for a machine with Neuronte switched off.
+CAMERA = 0xf0100       # idle
+RECORD = 0xf044a       # recording
+HOURGLASS = 0xf051f    # encoding a capture
+CHECK = 0xf012c        # the last capture was saved
+CAPTURE_SYMBOLS = (CAMERA, RECORD, HOURGLASS, CHECK)
 # The Nerd Font code points Kilix's own bars print (measured, not the font's
 # whole set): pane title buttons, resource chips and the top-bar widgets.
 NERD_SYMBOLS = (
     0xeab9, 0xf028, 0xf073, 0xf0e7, 0xf1eb, 0xf2c9, 0xf2db,
     *range(0xf0079, 0xf0084), 0xf0091, 0xf0156, 0xf0219, 0xf0293, 0xf030c, 0xf035b, 0xf036c, 0xf036d,
     0xf05cb, 0xf072e, 0xf0731, 0xf0734, 0xf0737, 0xf08ae, 0xf0fb2,
+    *CAPTURE_SYMBOLS,
 )
 # The weather widget's symbols, for when it prints them as text.
 WEATHER_SYMBOLS = (0x2600, 0x2601, 0x26c5, 0x26c8, 0x1f324, 0x1f326, 0x1f327, 0x1f328, 0x1f32b)
 CHROME_CODEPOINTS = tuple(sorted(set(STATUS_MARKS + NERD_SYMBOLS + WEATHER_SYMBOLS)))
 # The symbols drawn across two cells where a blank cell follows: every pane
-# button and bar widget symbol the nets were asked for, and the weather. Not
-# the moons, the dot or the bell, which sit in one cell of a tab title. A
-# two-cell weight file holds its drawings of these, and only these, for the
-# two-cell box.
+# button and bar widget symbol the nets were asked for, the capture buttons
+# (so a later weight draws them across the blank after the glyph, as the
+# other buttons are drawn), and the weather. Not the moons, the dot or the
+# bell, which sit in one cell of a tab title. A capture button with no net
+# yet is drawn one cell wide by its stand-in. A two-cell weight file holds
+# its drawings of these, and only these, for the two-cell box.
 TWO_CELL_SYMBOLS = frozenset((
     0xeab9, 0xf028, 0xf073, 0xf0e7, 0xf1eb, 0xf2c9,
     *range(0xf0079, 0xf0084), 0xf0091, 0xf0156, 0xf0219, 0xf0293, 0xf030c, 0xf035b, 0xf036c, 0xf036d,
     0xf05cb, 0xf072e, 0xf0731, 0xf0734, 0xf0737, 0xf08ae,
+    *CAPTURE_SYMBOLS,
     *WEATHER_SYMBOLS,
 ))
 # Asked of a two-cell file: the box at twice its height, rows averaged in pairs.
@@ -229,16 +242,104 @@ def draw_bell(width: int, height: int) -> bytes:
     return _supersample(width, height, inside)
 
 
+def _cell_point(x: float, y: float, width: int, height: int) -> tuple[float, float]:
+    """A sample as fractions of the centred square: u is -0.5..0.5, v is 0..1 down."""
+    size = float(min(width, height))
+    return (x - width / 2.0) / size, (y - (height - size) / 2.0) / size
+
+
+def _near_segment(
+    u: float, v: float, x0: float, y0: float, x1: float, y1: float, thickness: float,
+) -> bool:
+    """True when (u, v) is within ``thickness`` of the segment."""
+    dx, dy = x1 - x0, y1 - y0
+    length2 = dx * dx + dy * dy
+    if length2 <= 0.0:
+        return (u - x0) * (u - x0) + (v - y0) * (v - y0) <= thickness * thickness
+    t = ((u - x0) * dx + (v - y0) * dy) / length2
+    if t < 0.0:
+        t = 0.0
+    elif t > 1.0:
+        t = 1.0
+    du, dv = u - (x0 + t * dx), v - (y0 + t * dy)
+    return du * du + dv * dv <= thickness * thickness
+
+
+def draw_camera(width: int, height: int) -> bytes:
+    """A camera: a wide body, a viewfinder on top, and a ring with a hole for the lens."""
+    def inside(x: float, y: float) -> bool:
+        u, v = _cell_point(x, y, width, height)
+        body = abs(u) <= 0.40 and 0.34 <= v <= 0.86
+        finder = abs(u) <= 0.12 and 0.18 <= v <= 0.36
+        du, dv = u, v - 0.60
+        dist = math.hypot(du, dv)
+        if dist <= 0.11:                 # the lens is open, so this is not a filled disc
+            return False
+        return body or finder or dist <= 0.20
+
+    return _supersample(width, height, inside)
+
+
+def draw_record(width: int, height: int) -> bytes:
+    """A record button: a square frame with a filled disc inside it."""
+    def inside(x: float, y: float) -> bool:
+        u, v = _cell_point(x, y, width, height)
+        outer = abs(u) <= 0.36 and 0.14 <= v <= 0.86
+        hole = abs(u) <= 0.26 and 0.24 <= v <= 0.76
+        du, dv = u, v - 0.50
+        return (outer and not hole) or du * du + dv * dv <= 0.11 * 0.11
+
+    return _supersample(width, height, inside)
+
+
+def draw_hourglass(width: int, height: int) -> bytes:
+    """An hourglass whose sand is still in the top bowl."""
+    def edge(u: float, v: float, side: float) -> bool:
+        return (
+            _near_segment(u, v, side * 0.32, 0.16, 0.0, 0.50, 0.045)
+            or _near_segment(u, v, 0.0, 0.50, side * 0.32, 0.84, 0.045)
+        )
+
+    def inside(x: float, y: float) -> bool:
+        u, v = _cell_point(x, y, width, height)
+        top_bar = abs(u) <= 0.32 and 0.12 <= v <= 0.20
+        bottom_bar = abs(u) <= 0.32 and 0.80 <= v <= 0.88
+        # The upper triangle narrows to the waist. The lower bowl stays empty.
+        sand = 0.20 <= v <= 0.48 and abs(u) <= 0.30 * (0.50 - v) / 0.30
+        return top_bar or bottom_bar or edge(u, v, 1.0) or edge(u, v, -1.0) or sand
+
+    return _supersample(width, height, inside)
+
+
+def draw_check(width: int, height: int) -> bytes:
+    """A check mark: a short stroke down to a corner, then a longer stroke up to the right."""
+    def inside(x: float, y: float) -> bool:
+        u, v = _cell_point(x, y, width, height)
+        short = _near_segment(u, v, -0.28, 0.46, -0.06, 0.70, 0.075)
+        long = _near_segment(u, v, -0.06, 0.70, 0.34, 0.24, 0.075)
+        return short or long
+
+    return _supersample(width, height, inside)
+
+
 def stand_in(codepoint: int, width: int, height: int) -> bytes | None:
     if 0x1f311 <= codepoint <= 0x1f318:
         return draw_moon(codepoint - 0x1f311, width, height)
     if codepoint == BELL:
         return draw_bell(width, height)
+    if codepoint == CAMERA:
+        return draw_camera(width, height)
+    if codepoint == RECORD:
+        return draw_record(width, height)
+    if codepoint == HOURGLASS:
+        return draw_hourglass(width, height)
+    if codepoint == CHECK:
+        return draw_check(width, height)
     return None
 
 
 def has_stand_in(codepoint: int) -> bool:
-    return 0x1f311 <= codepoint <= 0x1f318 or codepoint == BELL
+    return 0x1f311 <= codepoint <= 0x1f318 or codepoint == BELL or codepoint in CAPTURE_SYMBOLS
 
 # }}}
 
