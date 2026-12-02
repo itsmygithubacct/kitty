@@ -1179,7 +1179,7 @@ def choose_dictation_model(target: Window, offer: ModelInstallOffer) -> None:
         asset = content[-1] if content else assets.get(model, model)
         script = os.path.join(os.path.dirname(__file__), 'kilix_dictation_setup.py')
         overlay = tab.new_window(
-            use_shell=False, cmd=['/usr/bin/python3', script, offer.argv[0], model, asset],
+            use_shell=False, cmd=['/usr/bin/python3', '-I', script, offer.argv[0], model, asset],
             override_title=f'Set up dictation · {model}', overlay_for=target.id,
             copy_colors_from=target)
 
