@@ -1,3 +1,9 @@
+kilix-engine (0.48.2+git20261127.58276dee-1+neuronte1+dictation1) UNRELEASED; urgency=medium
+
+  * Offer a speech model chooser for first-use dictation.
+
+ -- itsmygithubacct <itsmygithubacct@users.noreply.github.com>  Wed, 02 Dec 2026 00:00:00 +0000
+
 kilix-engine (0.48.2+git20261127.58276dee-1+neuronte1) UNRELEASED; urgency=medium
 
   * Draw the pane capture status buttons with the Neuronte renderer.
