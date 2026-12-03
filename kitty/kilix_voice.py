@@ -1153,6 +1153,53 @@ def poll_dictation() -> None:
             return
 
 
+def choose_dictation_model(target: Window, offer: ModelInstallOffer) -> None:
+    from .fast_data_types import get_boss
+    boss = get_boss()
+    choices = {str(i): model for i, model in enumerate(STT_MODELS, 1)}
+    default = next(key for key, model in choices.items() if model == offer.model)
+    labels = []
+    for key, model in choices.items():
+        size = _human_bytes(STT_MODEL_BYTES[model])
+        mark = ' (default)' if key == default else ''
+        labels.append(f'{key}:{key}. {model} · {size}{mark}')
+
+    def selected(key: str) -> None:
+        model = choices.get(key)
+        if model is None or target.destroyed or target is not boss.active_window:
+            return
+        tab = target.tabref()
+        if tab is None:
+            return
+        assets = {
+            'small-en-us': 'vosk-model-small-en-us-0.15',
+            'lgraph-en-us': 'vosk-model-en-us-0.22-lgraph',
+        }
+        content = STT_MODEL_CONTENT_DIRS.get(model)
+        asset = content[-1] if content else assets.get(model, model)
+        script = os.path.join(os.path.dirname(__file__), 'kilix_dictation_setup.py')
+        overlay = tab.new_window(
+            use_shell=False, cmd=['/usr/bin/python3', '-I', script, offer.argv[0], model, asset],
+            override_title=f'Set up dictation · {model}', overlay_for=target.id,
+            copy_colors_from=target)
+
+        def finished(closed: Window) -> None:
+            if (not closed.child_died or closed.child_exit_code != 0 or target.destroyed
+                    or target is not boss.active_window or voice_state.listening
+                    or pane_at_hidden_prompt(target) or is_pixel_pane(target)
+                    or stt_model() != model or stt_engine() != STT_MODEL_ENGINES[model]):
+                return
+            global _AVAILABILITY_UNTIL
+            _AVAILABILITY_UNTIL = 0.0
+            if (error := begin_dictation(target.id)) is not None:
+                boss.show_error('Dictation unavailable', error)
+
+        overlay.actions_on_removal.append(finished)
+
+    boss.choose('Choose a speech model for dictation.', selected, *labels,
+                default=default, window=target, title='Dictation models')
+
+
 def toggle_dictation(target: Window | None) -> None:
     """Start dictating into ``target``, or stop a turn already listening.
 
@@ -1180,15 +1227,7 @@ def toggle_dictation(target: Window | None) -> None:
             'This pane is at a hidden prompt. Kilix does not dictate '
             'into a password prompt.')
     elif (offer := dictation_install_offer()) is not None:
-        boss.confirm(
-            offer.message,
-            launch_model_install,
-            target.id,
-            offer.argv,
-            offer.model,
-            window=target,
-            title='Install speech model?',
-        )
+        choose_dictation_model(target, offer)
     elif (error := begin_dictation(target.id)) is not None:
         boss.show_error('Dictation unavailable', error)
 
