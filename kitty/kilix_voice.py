@@ -147,6 +147,8 @@ class VoiceState:
     # connection has not been accepted yet; the listener is then kept here.
     dictation_awaiting_peer: bool = False
     dictation_listener: socket.socket | None = None
+    # Bytes read from the daemon's connection that do not yet end a message.
+    dictation_pending: bytes = b''
     stop_deadline: float = 0.0
     stop_limit: float = 0.0
     stop_confirmed: bool = False
@@ -981,6 +983,7 @@ def _close_dictation_socket() -> None:
     voice_state.dictation_socket = None
     voice_state.dictation_listener = None
     voice_state.dictation_awaiting_peer = False
+    voice_state.dictation_pending = b''
     voice_state.dictation_path = ''
     for each in (sock, listener):
         if each is not None:
@@ -1163,6 +1166,18 @@ def poll_dictation() -> None:
         except OSError as e:
             lost(str(e))
             return
+        if raw:
+            messages = _dictation_messages(raw)
+            if messages is None:
+                lost('The voice daemon sent a dictation message larger than '
+                     'any it sends.')
+                return
+        else:
+            messages = [voice_state.dictation_pending]
+            voice_state.dictation_pending = b''
+        for each in messages:
+            if _dictation_message(each):
+                return
         if not raw:
             # kilix-voiced ends a turn's connection only after its last
             # message, so an end before a final or an error means the turn is
@@ -1170,31 +1185,59 @@ def poll_dictation() -> None:
             lost('The voice daemon closed the dictation connection before '
                  'it sent the words.')
             return
+
+
+def _dictation_messages(raw: bytes) -> list[bytes] | None:
+    """The whole messages `raw` completes; None when a message has no end.
+
+    Every message is one line of JSON. Linux reads each as its own record;
+    FreeBSD 15 reads queued records as one byte stream, joined or split at any
+    byte, so messages are taken by line and the rest is kept for the next read.
+    """
+    pending = voice_state.dictation_pending + raw
+    *messages, pending = pending.split(b'\n')
+    if pending.endswith(b'}'):
+        # A whole message without its newline: no shorter part of one JSON
+        # object is itself valid JSON.
         try:
-            message = json.loads(raw.decode('utf-8', 'replace'))
+            json.loads(pending.decode('utf-8', 'replace'))
         except ValueError:
-            continue
-        if not isinstance(message, dict):
-            continue
-        if (partial := message.get('partial')) is not None:
-            # Kept for a future live hint, but deliberately not rendered in the
-            # tab bar: a variable-width segment would shove the clock and battery
-            # cluster sideways per syllable. It is never injected as a final.
-            voice_state.partial = str(partial)
-        elif (error := message.get('error')) is not None:
-            _finish_dictation()
-            report_async_error('Dictation failed', str(error))
-            return
-        elif (final := message.get('final')) is not None:
-            final_text = str(final)
-            if sanitize_for_injection(final_text):
-                deliver_dictation(final_text)
-            else:
-                report_async_error(
-                    'Dictation finished',
-                    'No speech was recognized, so no text was inserted.')
-            _finish_dictation()
-            return
+            pass
+        else:
+            messages.append(pending)
+            pending = b''
+    voice_state.dictation_pending = pending
+    return None if len(pending) > _DICTATION_MAX_BYTES else messages
+
+
+def _dictation_message(raw: bytes) -> bool:
+    """Act on one message from the daemon; True once the turn has ended."""
+    try:
+        message = json.loads(raw.decode('utf-8', 'replace'))
+    except ValueError:
+        return False
+    if not isinstance(message, dict):
+        return False
+    if (partial := message.get('partial')) is not None:
+        # Kept for a future live hint, but deliberately not rendered in the
+        # tab bar: a variable-width segment would shove the clock and battery
+        # cluster sideways per syllable. It is never injected as a final.
+        voice_state.partial = str(partial)
+    elif (error := message.get('error')) is not None:
+        _finish_dictation()
+        report_async_error('Dictation failed', str(error))
+        return True
+    elif (final := message.get('final')) is not None:
+        final_text = str(final)
+        if sanitize_for_injection(final_text):
+            deliver_dictation(final_text)
+        else:
+            report_async_error(
+                'Dictation finished',
+                'No speech was recognized, so no text was inserted.')
+        _finish_dictation()
+        return True
+    return False
 
 
 def choose_dictation_model(target: Window, offer: ModelInstallOffer) -> None:
