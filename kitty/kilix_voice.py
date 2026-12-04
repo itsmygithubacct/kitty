@@ -143,6 +143,10 @@ class VoiceState:
     partial: str = ''
     dictation_socket: socket.socket | None = None
     dictation_path: str = ''
+    # True while dictation_socket is the listening receiver and kilix-voiced's
+    # connection has not been accepted yet; the listener is then kept here.
+    dictation_awaiting_peer: bool = False
+    dictation_listener: socket.socket | None = None
     stop_deadline: float = 0.0
     stop_limit: float = 0.0
     stop_confirmed: bool = False
@@ -973,11 +977,15 @@ def deliver_dictation(text: str) -> None:
 
 def _close_dictation_socket() -> None:
     sock, path = voice_state.dictation_socket, voice_state.dictation_path
+    listener = voice_state.dictation_listener
     voice_state.dictation_socket = None
+    voice_state.dictation_listener = None
+    voice_state.dictation_awaiting_peer = False
     voice_state.dictation_path = ''
-    if sock is not None:
-        with suppress(OSError):
-            sock.close()
+    for each in (sock, listener):
+        if each is not None:
+            with suppress(OSError):
+                each.close()
     if path:
         with suppress(OSError):
             os.unlink(path)
@@ -1043,7 +1051,12 @@ def begin_dictation(window_id: int) -> str | None:
     except OSError as e:
         return flag_error(f'Could not prepare the voice session directory: {e}')
     path = os.path.join(directory, f'dictate-{window_id}.sock')
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    # kilix-voiced connects to this receiver (every version tries a seqpacket
+    # receiver first) and sends each message as one record. A datagram
+    # receiver would cap a message at the host's datagram limit, 8 KiB on
+    # FreeBSD (net.local.dgram.maxdgram), far below a long transcript; a
+    # seqpacket record carries the daemon's whole 64 KiB.
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     try:
         # A leftover from a killed Kilix would fail the bind. It can only be
         # ours: the directory it sits in is private and was just re-checked.
@@ -1051,11 +1064,15 @@ def begin_dictation(window_id: int) -> str | None:
             os.unlink(path)
         sock.bind(path)
         os.chmod(path, 0o600)
+        # Listening before the request: the daemon connects while it accepts
+        # the turn, and the connection waits here until the poll accepts it.
+        sock.listen(1)
         sock.setblocking(False)
     except OSError as e:
         sock.close()
         return flag_error(f'Could not open the dictation socket: {e}')
     voice_state.dictation_socket = sock
+    voice_state.dictation_awaiting_peer = True
     voice_state.dictation_path = path
     reply = send_control({
         'op': 'dictate',
@@ -1111,20 +1128,47 @@ def poll_dictation() -> None:
     sock = voice_state.dictation_socket
     if sock is None:
         return
+
+    def lost(detail: str) -> None:
+        # The local return path failed before the daemon reported a final;
+        # stop capture best-effort so an idle icon never leaves the mic open.
+        send_control({'op': 'stop-dictation'}, spawn=False)
+        _finish_dictation()
+        report_async_error('Dictation failed', detail)
+
+    def waiting() -> None:
+        if (voice_state.stopping
+                and time.monotonic() >= voice_state.stop_deadline):
+            poll_dictation_stop()
+
+    if voice_state.dictation_awaiting_peer:
+        try:
+            peer, _address = sock.accept()
+        except BlockingIOError:
+            waiting()
+            return
+        except OSError as e:
+            lost(str(e))
+            return
+        peer.setblocking(False)
+        voice_state.dictation_listener = sock
+        voice_state.dictation_socket = sock = peer
+        voice_state.dictation_awaiting_peer = False
     while True:
         try:
             raw = sock.recv(_DICTATION_MAX_BYTES)
         except BlockingIOError:
-            if (voice_state.stopping
-                    and time.monotonic() >= voice_state.stop_deadline):
-                poll_dictation_stop()
+            waiting()
             return
         except OSError as e:
-            # The local return path failed before the daemon reported a final;
-            # stop capture best-effort so an idle icon never leaves the mic open.
-            send_control({'op': 'stop-dictation'}, spawn=False)
-            _finish_dictation()
-            report_async_error('Dictation failed', str(e))
+            lost(str(e))
+            return
+        if not raw:
+            # kilix-voiced ends a turn's connection only after its last
+            # message, so an end before a final or an error means the turn is
+            # gone: waiting on would only end at the recording limit.
+            lost('The voice daemon closed the dictation connection before '
+                 'it sent the words.')
             return
         try:
             message = json.loads(raw.decode('utf-8', 'replace'))
